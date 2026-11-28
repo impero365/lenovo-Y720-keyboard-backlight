@@ -21,6 +21,14 @@ All notable changes to this project are listed here. The format follows
   the new version. Before, the old window, hidden since it was closed with
   the X, came back instead.
 
+### Fixed
+
+- The window responds to clicks sooner, most of all when it is large. The
+  Full | Split switch and the brightness, effect, and color choices now light
+  up at once instead of fading in.
+- The window shows changes made elsewhere, such as Fn+Space or another
+  window, as soon as the service reports them.
+
 ## [1.1.2] - 2026-11-27
 
 ### Changed

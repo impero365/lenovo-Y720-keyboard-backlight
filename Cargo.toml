@@ -7,6 +7,9 @@ license = "ISC"
 rust-version = "1.80"
 
 [dependencies]
+# Already pulled in by ksni. Lets the GTK thread wait for service messages
+# instead of polling for them.
+async-channel = "2"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 evdev = "0.13"
