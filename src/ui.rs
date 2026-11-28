@@ -156,9 +156,18 @@ pub fn run() -> Result<(), Error> {
     let window: Rc<std::cell::RefCell<Option<gtk::ApplicationWindow>>> =
         Rc::new(std::cell::RefCell::new(None));
     let started = Rc::new(std::cell::Cell::new(false));
+    // Set when an upgrade replaced this program while its window was hidden.
+    let relaunch = Rc::new(std::cell::Cell::new(false));
+    let relaunch_after = Rc::clone(&relaunch);
 
     app.connect_activate(move |app| {
         if started.get() {
+            // Numpad 7 starts another `--ui`, which lands here.
+            if replaced_binary().is_some() {
+                relaunch.set(true);
+                app.quit();
+                return;
+            }
             if let Some(window) = window.borrow().as_ref() {
                 present(window);
             }
@@ -194,6 +203,7 @@ pub fn run() -> Result<(), Error> {
         thread::spawn(move || service_loop(events_for_service, writer));
 
         let panel_for_events = Rc::clone(&panel);
+        let relaunch = Rc::clone(&relaunch);
         let Some(incoming) = incoming.borrow_mut().take() else {
             return;
         };
@@ -209,6 +219,12 @@ pub fn run() -> Result<(), Error> {
                         panel_for_events.set_status(false);
                         panel_for_events.set_notice(&text);
                     }
+                    UiEvent::Present if replaced_binary().is_some() => {
+                        relaunch.set(true);
+                        if let Some(app) = panel_for_events.window.application() {
+                            app.quit();
+                        }
+                    }
                     UiEvent::Present => present(&panel_for_events.window),
                     UiEvent::Quit => {
                         if let Some(app) = panel_for_events.window.application() {
@@ -223,6 +239,11 @@ pub fn run() -> Result<(), Error> {
 
     // clap already parsed `--ui`. GTK must not see those arguments.
     let status = app.run_with_args::<&str>(&[]);
+    if relaunch_after.get() {
+        // GTK has let go of the app's D-Bus name by now, so the new program
+        // opens its own window instead of finding this one.
+        return relaunch_new_binary();
+    }
     if status.value() == 0 {
         Ok(())
     } else {
@@ -231,6 +252,36 @@ pub fn run() -> Result<(), Error> {
             status.value()
         )))
     }
+}
+
+/// The program's file when an upgrade has replaced it since this process
+/// started. Closing the window only hides it, so without this the old
+/// window would keep coming back after an upgrade.
+fn replaced_binary() -> Option<std::path::PathBuf> {
+    let link = std::fs::read_link("/proc/self/exe").ok()?;
+    let path = replaced_path(&link)?;
+    path.is_file().then_some(path)
+}
+
+/// Linux adds " (deleted)" to `/proc/self/exe` once the file is replaced.
+fn replaced_path(link: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text = link.to_str()?;
+    text.strip_suffix(" (deleted)").map(std::path::PathBuf::from)
+}
+
+/// Replaces this process with the new program, with the same arguments, so
+/// it keeps the session and environment the window was started with.
+fn relaunch_new_binary() -> Result<(), Error> {
+    use std::os::unix::process::CommandExt;
+    let path = replaced_binary()
+        .ok_or_else(|| Error::Msg("the upgraded program is gone".into()))?;
+    let error = std::process::Command::new(&path)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    Err(Error::Msg(format!(
+        "could not start the upgraded window from {}: {error}",
+        path.display()
+    )))
 }
 
 fn install_style() {
@@ -2133,6 +2184,15 @@ fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, radius
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_path_needs_the_deleted_mark() {
+        assert_eq!(
+            replaced_path(std::path::Path::new("/usr/bin/y720-kbled (deleted)")),
+            Some(std::path::PathBuf::from("/usr/bin/y720-kbled"))
+        );
+        assert_eq!(replaced_path(std::path::Path::new("/usr/bin/y720-kbled")), None);
+    }
 
     #[test]
     fn palette_matches_the_keyboard_ranges() {

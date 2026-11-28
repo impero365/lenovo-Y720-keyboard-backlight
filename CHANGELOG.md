@@ -17,6 +17,9 @@ All notable changes to this project are listed here. The format follows
 - In a large window the whole page grows, up to one and a half times its
   usual size, so the text, buttons, and colors stay in proportion with the
   keyboard.
+- After an upgrade, opening the window from the tray or with numpad 7 starts
+  the new version. Before, the old window, hidden since it was closed with
+  the X, came back instead.
 
 ## [1.1.2] - 2026-11-27
 
