@@ -23,6 +23,10 @@ All notable changes to this project are listed here. The format follows
 - With the Off profile selected, the color, brightness, and effect controls
   stay in place, grayed out, instead of disappearing. The profile bar no
   longer jumps when you switch between Off and another profile.
+- The keyboard picture shows Low, Medium, and High more clearly: each step
+  makes the keys, their edges, and the glow around them visibly brighter.
+- The small picture beside the window title is now the app icon, the
+  backlit keys, instead of the old paint palette.
 
 ### Fixed
 

@@ -329,11 +329,17 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
 
     let header = gtk::Box::new(Orientation::Horizontal, 8);
     header.add_css_class("header");
-    let logo = gtk::DrawingArea::new();
-    logo.set_content_width(18);
-    logo.set_content_height(18);
+    // The app icon, built in so the header shows it before the package
+    // has installed it into the icon theme.
+    let logo = gtk::Image::new();
+    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(
+        include_bytes!("../assets/128x128.png"),
+    )) {
+        logo.set_paintable(Some(&texture));
+    }
+    logo.set_pixel_size(18);
+    logo.add_css_class("logo");
     logo.set_valign(Align::Center);
-    logo.set_draw_func(|_, cr, width, height| draw_palette(cr, width, height));
     let title = gtk::Label::new(Some("Lenovo Y720 Keyboard Backlight"));
     title.add_css_class("title");
     title.set_halign(Align::Start);
@@ -1307,44 +1313,6 @@ fn level_bars(level: usize) -> gtk::Box {
     bars
 }
 
-/// A painter's palette with four paint dots, one per zone color family.
-fn draw_palette(cr: &gtk::cairo::Context, width: i32, height: i32) {
-    let size = f64::from(width.min(height));
-    let _ = cr.save();
-    cr.translate(
-        (f64::from(width) - size) / 2.0,
-        (f64::from(height) - size) / 2.0,
-    );
-    cr.scale(size / 24.0, size / 24.0);
-    let pi = std::f64::consts::PI;
-
-    // Body, with a thumb hole cut out by the even-odd rule.
-    cr.new_path();
-    cr.save().ok();
-    cr.translate(12.0, 12.0);
-    cr.scale(1.0, 0.86);
-    cr.arc(0.0, 0.0, 11.0, 0.0, 2.0 * pi);
-    cr.restore().ok();
-    cr.new_sub_path();
-    cr.arc(15.6, 16.2, 2.3, 0.0, 2.0 * pi);
-    cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
-    cr.set_source_rgb(0.86, 0.88, 0.92);
-    let _ = cr.fill();
-
-    for (x, y, hex) in [
-        (6.6, 10.6, "#e51012"),
-        (10.2, 6.4, "#ffaa01"),
-        (15.2, 6.6, "#00ffab"),
-        (18.4, 10.6, "#5500fe"),
-    ] {
-        let (r, g, b) = parse_hex(hex);
-        cr.arc(x, y, 2.1, 0.0, 2.0 * pi);
-        cr.set_source_rgb(r, g, b);
-        let _ = cr.fill();
-    }
-    let _ = cr.restore();
-}
-
 /// Tints the selected buttons with the color of the zone being edited.
 fn accent_css(color: u8) -> String {
     let hex = match color {
@@ -1463,6 +1431,18 @@ fn visible_brightness(value: u8) -> u8 {
         1 => 1,
         2 | 3 => 2,
         _ => 4,
+    }
+}
+
+/// How strongly a zone is drawn lit, from 0 (dark) to 1 (High), for a
+/// brightness from `visible_brightness`. The steps are spread wider than
+/// the byte values so Low, Medium, and High are easy to tell apart.
+fn light_level(brightness: u8) -> f64 {
+    match brightness {
+        0 => 0.0,
+        1 => 0.2,
+        2 | 3 => 0.55,
+        _ => 1.0,
     }
 }
 
@@ -2071,12 +2051,12 @@ fn zone_light(
             continue;
         };
         let (r, g, b) = paint.rgb;
-        let level = f64::from(paint.brightness) / 4.0;
+        let level = light_level(paint.brightness);
         let cx = (x0 + x1) / 2.0;
         let cy = (y0 + y1) / 2.0;
         let radius = (x1 - x0).max(y1 - y0) * 0.75;
         let glow = gtk::cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, radius);
-        glow.add_color_stop_rgba(0.0, r, g, b, 0.16 + 0.14 * level);
+        glow.add_color_stop_rgba(0.0, r, g, b, 0.08 + 0.30 * level);
         glow.add_color_stop_rgba(1.0, r, g, b, 0.0);
         let _ = cr.set_source(&glow);
         let _ = cr.paint();
@@ -2137,11 +2117,11 @@ fn zone_bounds(layout: &KeyboardLayout, zone: usize) -> Option<(f64, f64, f64, f
 }
 
 fn draw_glow(cr: &gtk::cairo::Context, key: &KeyGeom, paint: &ZonePaint, emphasis: f64) {
-    let level = f64::from(paint.brightness) / 5.0;
+    let level = light_level(paint.brightness);
     let (r, g, b) = paint.rgb;
     for layer in 1..=3 {
-        let grow = layer as f64 * (1.4 + 2.4 * level);
-        let alpha = emphasis * level * 0.16 / layer as f64;
+        let grow = layer as f64 * (1.4 + 2.6 * level);
+        let alpha = emphasis * level * 0.22 / layer as f64;
         rounded_rect(
             cr,
             key.x - grow,
@@ -2172,7 +2152,7 @@ fn draw_key(
     } else if paint.brightness == 0 {
         0.05
     } else {
-        0.12 + 0.08 * f64::from(paint.brightness) / 5.0
+        0.06 + 0.30 * light_level(paint.brightness)
     };
     let tint = if hover && !paint.black {
         base_tint + 0.16
@@ -2193,11 +2173,13 @@ fn draw_key(
     let _ = cr.set_source(&gradient);
     let _ = cr.fill_preserve();
 
-    let edge_alpha = match (hover, paint.brightness == 0) {
-        (true, true) => 0.6,
-        (true, false) => 1.0,
-        (false, true) => 0.38,
-        (false, false) => 0.82,
+    // The edge brightens with the level too, so a Low key reads dimmer
+    // than a High one at a glance.
+    let edge_alpha = if paint.brightness == 0 {
+        if hover { 0.6 } else { 0.38 }
+    } else {
+        let lit = 0.5 + 0.45 * light_level(paint.brightness);
+        if hover { (lit + 0.15).min(1.0) } else { lit }
     };
     cr.set_line_width(2.6);
     cr.set_source_rgba(r, g, b, edge_alpha);
@@ -2275,6 +2257,10 @@ mod tests {
         assert_eq!(brightness_name(5), "High");
         assert_eq!(visible_brightness(3), 2);
         assert_eq!(visible_brightness(5), 4);
+        let steps: Vec<f64> = [0, 1, 2, 4].map(light_level).to_vec();
+        for pair in steps.windows(2) {
+            assert!(pair[1] - pair[0] >= 0.2, "levels too close: {steps:?}");
+        }
         assert_eq!(MODES.len(), 5);
         assert_eq!(ZONE_NAMES.len(), 4);
         assert!(stylesheet().contains("box.chip.c19"));
