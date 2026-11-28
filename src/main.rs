@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod error;
 mod hw;
+mod page_layout;
 mod paths;
 mod proc;
 mod proto;

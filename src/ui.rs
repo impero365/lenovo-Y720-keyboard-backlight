@@ -11,6 +11,7 @@ use gtk::prelude::*;
 use gtk::{Align, Orientation};
 
 use crate::cli::connect_service;
+use crate::page_layout;
 use crate::config::{BacklightMode, Config, Profile};
 use crate::error::Error;
 use crate::proto::{ClientMsg, ServerMsg, PROTOCOL};
@@ -325,30 +326,10 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
     notice.set_wrap(true);
     notice.set_visible(false);
 
-    // No card around the keyboard: the drawing has its own chassis.
-    let keyboard_card = gtk::Box::new(Orientation::Vertical, 6);
+    // No card around the keyboard: the drawing has its own chassis. Its size
+    // comes from the page layout, which keeps the aspect ratio.
     let keyboard = gtk::DrawingArea::new();
     keyboard.add_css_class("keyboard");
-    keyboard.set_hexpand(true);
-    keyboard.set_size_request(-1, 200);
-    let keyboard_for_size = keyboard.clone();
-    let sized = Rc::new(std::cell::Cell::new(0i32));
-    keyboard.connect_resize(move |_, width, _| {
-        if width < 32 {
-            return;
-        }
-        let layout = keyboard_layout();
-        let height = ((width as f64) * layout.height / layout.width).round() as i32;
-        let height = height.clamp(140, 380);
-        if sized.get() != height {
-            sized.set(height);
-            // A size request made during allocation is dropped. Apply it on
-            // the next idle so a narrower window also gets a shorter board.
-            let keyboard = keyboard_for_size.clone();
-            glib::idle_add_local_once(move || keyboard.set_size_request(-1, height));
-        }
-    });
-    keyboard_card.append(&keyboard);
 
     let color_card = card();
     color_card.add_css_class("swatch-card");
@@ -379,16 +360,6 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
         swatch_row.insert(&swatches[index], -1);
     }
     color_card.append(&swatch_row);
-
-    // The colors sit beside the keyboard, so the page needs one row less.
-    keyboard_card.set_hexpand(true);
-    // Top-aligned: the keyboard and its color line sit at the top of the
-    // column, and any extra height goes below them.
-    keyboard_card.set_valign(Align::Start);
-    color_card.set_hexpand(false);
-    let top = gtk::Box::new(Orientation::Horizontal, 6);
-    top.append(&keyboard_card);
-    top.append(&color_card);
 
     // Brightness and Effect are one row each under the keyboard: heading on
     // the left, every choice on a single line beside it.
@@ -451,13 +422,30 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
     style_card.append(&style_title);
     style_card.append(&mode_row);
 
-    keyboard_card.append(&brightness_line);
-    keyboard_card.append(&style_card);
+    // The colors sit beside the keyboard and the rows under it, so the page
+    // needs one row less.
+    let rows = gtk::Box::new(Orientation::Vertical, page_layout::GAP);
+    rows.append(&brightness_line);
+    rows.append(&style_card);
 
     page.append(&header);
     page.append(&profile_row);
     page.append(&notice);
-    page.append(&top);
+    page.append(&keyboard);
+    page.append(&rows);
+    page.append(&color_card);
+    let board = keyboard_layout();
+    page.set_layout_manager(Some(page_layout::PageLayout::new(page_layout::Parts {
+        above: vec![
+            header.clone().upcast(),
+            profile_row.clone().upcast(),
+            notice.clone().upcast(),
+        ],
+        keyboard: keyboard.clone().upcast(),
+        rows: rows.clone().upcast(),
+        colors: color_card.clone().upcast(),
+        aspect: board.height / board.width,
+    })));
 
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)

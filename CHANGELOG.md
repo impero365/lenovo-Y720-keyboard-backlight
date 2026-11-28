@@ -10,6 +10,13 @@ All notable changes to this project are listed here. The format follows
 
 - The window opens at 1000x540 instead of 1100x860, so it no longer opens
   with empty space below the controls or runs off a 1366x768 screen.
+- Resizing the window keeps everything together: the keyboard shrinks to fit
+  a short window instead of pushing Brightness and Effect out of view, the
+  rows under it always line up with its edges, and spare space is shared
+  evenly around the controls instead of piling up below or beside them.
+- In a large window the whole page grows, up to one and a half times its
+  usual size, so the text, buttons, and colors stay in proportion with the
+  keyboard.
 
 ## [1.1.2] - 2026-11-27
 

@@ -30,7 +30,7 @@ All sizes are logical pixels. Omarchy defaults (`/usr/share/omarchy/default/hypr
 The app, measured on 2026-11-28 with `hyprctl` resizes and `grim`:
 
 - Minimum width is **744**. GTK will not go narrower, whatever `set_size_request` says. It comes from the profile row, the brightness row with Full | Split, the effect row, and the swatch column.
-- The page height follows the width, because the keyboard keeps its aspect ratio: about 400 at 749 wide, 486 at 1000, 522 at 1100. Rows below the keyboard scroll when the window is shorter.
+- The page layout (`src/page_layout.rs`) sizes the keyboard to whichever runs out first, the width beside the colors or the height under the profile bar, and stops at 380 tall. Past a keyboard 900 wide the whole page is zoomed instead (a GSK scale transform on each part, so input follows), up to 1.5×. Everything else takes the keyboard's width and the group is centered both ways. The page scrolls only below its minimum height: the color column (about 308) plus the title and profile bar, about 389 with margins, measured under GTK Broadway at scale 1 on 2026-11-28, not on Hyprland. The heights above were measured before this layout.
 - Default size 1000 × 540. GNOME and COSMIC draw a title bar of about 46 inside that, which leaves the 486 the page needs. On Omarchy a tiled window ignores the default size.
 
 Fits today: the Omarchy quarter tile (5 to spare), floating mode, and Ubuntu or Pop!_OS floating at 1366×768. Does not fit: the Omarchy scrolling column (about 15 short) and a GNOME half snap at 1.25 scale or at 1366×768. Width beyond the minimum is the scarce resource, so any widget added to a row must come out of the 5 spare pixels or replace something.
