@@ -79,7 +79,8 @@ struct Panel {
     apply_brightness: gtk::Button,
     keyboard: gtk::DrawingArea,
     brightness_hint: gtk::Label,
-    /// Hidden while the Off profile is selected.
+    /// Grayed out and unclickable while the Off profile is selected. They
+    /// keep their place, so the page does not move when Off is picked.
     lit_controls: [gtk::Widget; 4],
     /// The two halves of the Full | Split control, in that order.
     layout: [gtk::Button; 2],
@@ -877,15 +878,25 @@ impl Panel {
         self.delete_profile.set_sensitive(!profile.off);
         self.rename_profile.set_sensitive(!profile.off);
         for widget in &self.lit_controls {
-            widget.set_visible(!profile.off);
+            widget.set_sensitive(!profile.off);
+            if profile.off {
+                widget.add_css_class("dimmed");
+            } else {
+                widget.remove_css_class("dimmed");
+            }
         }
         // With one color for the whole keyboard there are no other zones
-        // to copy brightness to.
-        self.apply_brightness.set_visible(divided);
-        set_on(&self.layout[0], !profile.divided);
-        set_on(&self.layout[1], profile.divided);
+        // to copy brightness to. Off has nothing to copy either.
+        self.apply_brightness.set_visible(divided && !profile.off);
+        // Off has no color, brightness, effect, or side, so nothing shows
+        // as picked.
+        let lit = !profile.off;
+        set_on(&self.layout[0], lit && !profile.divided);
+        set_on(&self.layout[1], lit && profile.divided);
 
-        let hint = if divided {
+        let hint = if profile.off {
+            "Whole keyboard".to_string()
+        } else if divided {
             format!(
                 "{} zone",
                 ZONE_NAMES.get(zone_index).copied().unwrap_or("Selected")
@@ -902,14 +913,14 @@ impl Panel {
             self.accent_color.set(Some(zone.color));
         }
         for (index, button) in self.swatches.iter().enumerate() {
-            set_on(button, index == zone.color as usize);
+            set_on(button, lit && index == zone.color as usize);
         }
         for (index, button) in self.brightness.iter().enumerate() {
-            set_on(button, index == brightness_choice(zone.brightness));
+            set_on(button, lit && index == brightness_choice(zone.brightness));
         }
         let mode = profile.active_mode();
         for (index, button) in self.modes.iter().enumerate() {
-            set_on(button, MODES[index].0 == mode);
+            set_on(button, lit && MODES[index].0 == mode);
         }
     }
 }
@@ -1577,6 +1588,8 @@ fn stylesheet() -> String {
           border-color: rgba(255, 90, 90, 0.35);
         }
         button.action:disabled { opacity: 0.35; }
+        /* The controls while Off is selected: in place, but faded. */
+        .dimmed { opacity: 0.35; }
         button.primary {
           background: #eef0f4;
           background-image: none;

@@ -20,6 +20,9 @@ All notable changes to this project are listed here. The format follows
 - After an upgrade, opening the window from the tray or with numpad 7 starts
   the new version. Before, the old window, hidden since it was closed with
   the X, came back instead.
+- With the Off profile selected, the color, brightness, and effect controls
+  stay in place, grayed out, instead of disappearing. The profile bar no
+  longer jumps when you switch between Off and another profile.
 
 ### Fixed
 
