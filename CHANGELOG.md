@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The window opens at 1000x540 instead of 1100x860, so it no longer opens
+  with empty space below the controls or runs off a 1366x768 screen.
+
 ## [1.1.2] - 2026-11-27
 
 ### Changed

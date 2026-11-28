@@ -250,12 +250,15 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Lenovo Y720 Keyboard Backlight")
-        .default_width(1100)
-        .default_height(860)
+        // The page is about 486 tall at 1000 wide. 540 leaves room for the
+        // title bar GNOME and COSMIC draw, and fits a 1366x768 screen.
+        // See "Window size budget" in AGENTS.md.
+        .default_width(1000)
+        .default_height(540)
         .build();
-    // A quarter tile on this screen is shorter than 480. A taller minimum
-    // makes GTK lay the page out below the tile, so the end of the scroll
-    // never comes into view.
+    // An Omarchy quarter tile is 749x400. A taller minimum makes GTK lay the
+    // page out below the tile, so the end of the scroll never comes into
+    // view.
     window.set_size_request(420, 240);
     window.set_icon_name(Some("y720-kbled"));
 
