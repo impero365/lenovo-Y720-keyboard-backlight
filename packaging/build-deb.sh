@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=1.1.2
 # Raised on every build, like pkgrel in the PKGBUILD. Back to 1 on a new version.
-release=3
+release=4
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
