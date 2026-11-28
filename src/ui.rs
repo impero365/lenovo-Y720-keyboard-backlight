@@ -1,7 +1,7 @@
 use std::io::{Cursor, Write};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Sender};
+use async_channel::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -85,6 +85,11 @@ struct Panel {
     hover_zone: std::cell::Cell<Option<usize>>,
     status: gtk::Label,
     accent: gtk::CssProvider,
+    /// The color `accent` was last loaded with. Reloading a display-wide
+    /// stylesheet restyles and repaints every widget, so only a new color does.
+    accent_color: std::cell::Cell<Option<u8>>,
+    /// The names in `profile_model`, so an unchanged list is not rebuilt.
+    profile_names: std::cell::RefCell<Vec<String>>,
     swatches: [gtk::Button; 20],
     brightness: [gtk::Button; 4],
     modes: [gtk::Button; 5],
@@ -120,7 +125,7 @@ impl ksni::Tray for AppTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.events.send(UiEvent::Present);
+        let _ = self.events.try_send(UiEvent::Present);
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -128,7 +133,7 @@ impl ksni::Tray for AppTray {
             ksni::menu::StandardItem {
                 label: "Show".into(),
                 activate: Box::new(|tray: &mut Self| {
-                    let _ = tray.events.send(UiEvent::Present);
+                    let _ = tray.events.try_send(UiEvent::Present);
                 }),
                 ..Default::default()
             }
@@ -136,7 +141,7 @@ impl ksni::Tray for AppTray {
             ksni::menu::StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|tray: &mut Self| {
-                    let _ = tray.events.send(UiEvent::Quit);
+                    let _ = tray.events.try_send(UiEvent::Quit);
                 }),
                 ..Default::default()
             }
@@ -149,7 +154,7 @@ pub fn run() -> Result<(), Error> {
     let app = gtk::Application::builder()
         .application_id("dev.y720.kbled")
         .build();
-    let (events, incoming) = mpsc::channel();
+    let (events, incoming) = async_channel::unbounded();
     let incoming = Rc::new(std::cell::RefCell::new(Some(incoming)));
     let writer = Arc::new(Mutex::new(None));
     let window: Rc<std::cell::RefCell<Option<gtk::ApplicationWindow>>> =
@@ -196,11 +201,12 @@ pub fn run() -> Result<(), Error> {
         let Some(incoming) = incoming.borrow_mut().take() else {
             return;
         };
-        glib::timeout_add_local(Duration::from_millis(16), move || {
-            // `hold` has to outlive this callback. Dropping it lets GTK quit
-            // when the window is hidden.
-            let _hold = &hold;
-            while let Ok(event) = incoming.try_recv() {
+        // Wakes when a message arrives, instead of checking on a timer.
+        glib::spawn_future_local(async move {
+            // `hold` has to live as long as this loop. Dropping it lets GTK
+            // quit when the window is hidden.
+            let _hold = hold;
+            while let Ok(event) = incoming.recv().await {
                 match event {
                     UiEvent::Server(message) => apply_server(&panel_for_events, message),
                     UiEvent::Notice(text) => {
@@ -216,7 +222,6 @@ pub fn run() -> Result<(), Error> {
                     }
                 }
             }
-            glib::ControlFlow::Continue
         });
     });
 
@@ -498,6 +503,8 @@ fn build_panel(app: &gtk::Application, writer: Arc<Mutex<Option<UnixStream>>>) -
         hover_zone: std::cell::Cell::new(None),
         status,
         accent,
+        accent_color: std::cell::Cell::new(None),
+        profile_names: std::cell::RefCell::new(Vec::new()),
         swatches,
         brightness,
         modes,
@@ -813,13 +820,16 @@ impl Panel {
         };
 
         self.refreshing.set(true);
-        while self.profile_model.n_items() > 0 {
-            self.profile_model.remove(0);
+        let names: Vec<String> = config.profiles.iter().map(|p| p.name.clone()).collect();
+        if *self.profile_names.borrow() != names {
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            self.profile_model
+                .splice(0, self.profile_model.n_items(), &refs);
+            *self.profile_names.borrow_mut() = names;
         }
-        for profile in &config.profiles {
-            self.profile_model.append(&profile.name);
+        if self.profiles.selected() != config.selected as u32 {
+            self.profiles.set_selected(config.selected as u32);
         }
-        self.profiles.set_selected(config.selected as u32);
         self.refreshing.set(false);
         // Off stays in the list for good, under the same name.
         self.delete_profile.set_sensitive(!profile.off);
@@ -845,7 +855,10 @@ impl Panel {
         self.keyboard.queue_draw();
 
         let zone = profile.zone(zone_index);
-        self.accent.load_from_string(&accent_css(zone.color));
+        if self.accent_color.get() != Some(zone.color) {
+            self.accent.load_from_string(&accent_css(zone.color));
+            self.accent_color.set(Some(zone.color));
+        }
         for (index, button) in self.swatches.iter().enumerate() {
             set_on(button, index == zone.color as usize);
         }
@@ -972,9 +985,14 @@ fn apply_server(panel: &Panel, message: ServerMsg) {
     match message {
         ServerMsg::Config { config, notice } => {
             panel.set_status(true);
+            // The service echoes every change the window sends. When it
+            // matches what is already shown, do not lay out and paint again.
+            let same = panel.config.borrow().as_ref() == Some(&config);
             *panel.config.borrow_mut() = Some(config);
             panel.set_notice(&notice);
-            panel.render();
+            if !same {
+                panel.render();
+            }
         }
         ServerMsg::Error { message, config } => {
             if let Some(config) = config {
@@ -1074,7 +1092,7 @@ fn service_loop(events: Sender<UiEvent>, writer: Arc<Mutex<Option<UnixStream>>>)
         *writer.lock().unwrap() = None;
         let notice = format!("{reason}. Reconnecting…");
         if notice != last_notice {
-            if events.send(UiEvent::Notice(notice.clone())).is_err() {
+            if events.try_send(UiEvent::Notice(notice.clone())).is_err() {
                 return;
             }
             last_notice = notice;
@@ -1115,7 +1133,7 @@ fn run_session(
     loop {
         match client.read() {
             Ok(message) => {
-                if events.send(UiEvent::Server(message)).is_err() {
+                if events.try_send(UiEvent::Server(message)).is_err() {
                     return Ok(());
                 }
             }
@@ -1475,8 +1493,6 @@ fn stylesheet() -> String {
           color: #a9afbd;
           font-size: 12px;
           font-weight: 600;
-          transition: background-color 120ms ease, border-color 120ms ease,
-                      color 120ms ease;
         }
         button.segment:hover { color: #eef0f4; background-color: rgba(255, 255, 255, 0.05); }
         button.segment.on,
@@ -1576,6 +1592,8 @@ fn stylesheet() -> String {
         }
         button.choice:hover { background: rgba(255, 255, 255, 0.08); background-image: none; }
         button.choice.on {
+          /* The pick shows at once. Only hover fades. */
+          transition: none;
           color: #ffffff;
           background-color: rgba(255, 255, 255, 0.12);
           border-color: rgba(255, 255, 255, 0.75);
@@ -1595,7 +1613,7 @@ fn stylesheet() -> String {
           border: 2px solid transparent;
         }
         button.swatch:hover { border-color: rgba(255, 255, 255, 0.30); background: transparent; }
-        button.swatch.on { border-color: #ffffff; }
+        button.swatch.on { border-color: #ffffff; transition: none; }
         box.chip {
           border-radius: 999px;
           box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
@@ -1930,27 +1948,21 @@ fn draw_keyboard(panel: &Panel, cr: &gtk::cairo::Context, width: i32, height: i3
     let _ = cr.set_source(&body);
     let _ = cr.fill_preserve();
     let _ = cr.save();
-    cr.clip_preserve();
-    // Light that leaks out from under each zone's keys.
-    for (zone, paint) in paints.iter().enumerate() {
-        if paint.black || paint.brightness == 0 {
-            continue;
+    cr.clip();
+    // Light that leaks out from under each zone's keys. It is soft, so it
+    // is drawn small and scaled up: four radial gradients over every pixel
+    // of a big window took most of the frame.
+    if let Some(light) = zone_light(layout, &paints) {
+        cr.scale(LIGHT_STEP, LIGHT_STEP);
+        if cr.set_source_surface(&light, 0.0, 0.0).is_ok() {
+            let source = cr.source();
+            source.set_filter(gtk::cairo::Filter::Bilinear);
+            source.set_extend(gtk::cairo::Extend::Pad);
+            let _ = cr.paint();
         }
-        let Some((x0, y0, x1, y1)) = zone_bounds(layout, zone) else {
-            continue;
-        };
-        let (r, g, b) = paint.rgb;
-        let level = f64::from(paint.brightness) / 4.0;
-        let cx = (x0 + x1) / 2.0;
-        let cy = (y0 + y1) / 2.0;
-        let radius = (x1 - x0).max(y1 - y0) * 0.75;
-        let glow = gtk::cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, radius);
-        glow.add_color_stop_rgba(0.0, r, g, b, 0.16 + 0.14 * level);
-        glow.add_color_stop_rgba(1.0, r, g, b, 0.0);
-        let _ = cr.set_source(&glow);
-        let _ = cr.paint();
     }
     let _ = cr.restore();
+    rounded_rect(cr, 1.0, 1.0, layout.width - 2.0, layout.height - 2.0, 18.0);
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
@@ -1977,6 +1989,46 @@ fn draw_keyboard(panel: &Panel, cr: &gtk::cairo::Context, width: i32, height: i3
         draw_off_label(cr, layout);
     }
     let _ = cr.restore();
+}
+
+/// Layout units per pixel of the zone light surface.
+const LIGHT_STEP: f64 = 4.0;
+
+/// The glow under each lit zone, at a quarter of layout resolution.
+fn zone_light(
+    layout: &KeyboardLayout,
+    paints: &[ZonePaint; 4],
+) -> Option<gtk::cairo::ImageSurface> {
+    if paints.iter().all(|paint| paint.black || paint.brightness == 0) {
+        return None;
+    }
+    let width = (layout.width / LIGHT_STEP).ceil() as i32;
+    let height = (layout.height / LIGHT_STEP).ceil() as i32;
+    let surface =
+        gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width, height).ok()?;
+    let cr = gtk::cairo::Context::new(&surface).ok()?;
+    cr.scale(1.0 / LIGHT_STEP, 1.0 / LIGHT_STEP);
+    for (zone, paint) in paints.iter().enumerate() {
+        if paint.black || paint.brightness == 0 {
+            continue;
+        }
+        let Some((x0, y0, x1, y1)) = zone_bounds(layout, zone) else {
+            continue;
+        };
+        let (r, g, b) = paint.rgb;
+        let level = f64::from(paint.brightness) / 4.0;
+        let cx = (x0 + x1) / 2.0;
+        let cy = (y0 + y1) / 2.0;
+        let radius = (x1 - x0).max(y1 - y0) * 0.75;
+        let glow = gtk::cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, radius);
+        glow.add_color_stop_rgba(0.0, r, g, b, 0.16 + 0.14 * level);
+        glow.add_color_stop_rgba(1.0, r, g, b, 0.0);
+        let _ = cr.set_source(&glow);
+        let _ = cr.paint();
+    }
+    drop(cr);
+    surface.flush();
+    Some(surface)
 }
 
 /// "Backlight Off" in a soft red, centered on the keyboard, on a dim pill
